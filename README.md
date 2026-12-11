@@ -6,13 +6,8 @@ Official Homebrew tap for [Gradient Zed](https://github.com/iamqazolp/gradient-z
 
 ```bash
 brew tap iamqazolp/tap
+brew trust iamqazolp/tap   # required on Homebrew 7+
 brew install --cask gradient-zed
-```
-
-Or in a single command:
-
-```bash
-brew install --cask iamqazolp/tap/gradient-zed
 ```
 
 This installs **Gradient Zed.app** into `/Applications` (side-by-side with vanilla Zed), exposes the `gradient-zed` CLI binary, and clears Gatekeeper quarantine automatically.

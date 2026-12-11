@@ -16,16 +16,14 @@ cask "gradient-zed" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: ">= :monterey"
+  depends_on macos: :monterey
 
   app "Gradient Zed.app"
   binary "#{appdir}/Gradient Zed.app/Contents/MacOS/cli", target: "gradient-zed"
 
   # Ad-hoc signed community build: clear Gatekeeper quarantine automatically on install/upgrade
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-cr", "#{appdir}/Gradient Zed.app"],
-                   sudo: false
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-cr", "{{appdir}}/Gradient Zed.app"], must_succeed: false
   end
 
   zap trash: [
