@@ -1,0 +1,124 @@
+name: Update Gradient Zed Cask
+
+on:
+  repository_dispatch:
+    types: [gradient-zed-release]
+  schedule:
+    # Poll every 2 hours for new iamqazolp/gradient-zed releases (zero PAT required)
+    - cron: '15 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-gradient-zed-cask
+  cancel-in-progress: false
+
+jobs:
+  update_cask:
+    name: Sync Casks/gradient-zed.rb with latest release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout homebrew-tap
+        uses: actions/checkout@v4
+
+      - name: Fetch latest Gradient Zed release metadata
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          JSON="$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "User-Agent: iamqazolp-homebrew-tap" \
+            "https://api.github.com/repos/iamqazolp/gradient-zed/releases/latest")"
+
+          TAG="$(echo "${JSON}" | jq -r '.tag_name // empty')"
+          DMG_URL="$(echo "${JSON}" | jq -r '.assets[] | select(.name == "GradientZed-aarch64.dmg") | .browser_download_url' | head -n 1)"
+          DIGEST="$(echo "${JSON}" | jq -r '.assets[] | select(.name == "GradientZed-aarch64.dmg") | .digest // empty' | head -n 1)"
+
+          if [[ -z "${TAG}" || -z "${DMG_URL}" ]]; then
+            echo "Latest release is missing tag_name or GradientZed-aarch64.dmg asset."
+            exit 1
+          fi
+
+          VERSION="${TAG#gradient-}"
+          VERSION="${VERSION#v}"
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Unexpected version format from tag ${TAG}: ${VERSION}"
+            exit 1
+          fi
+
+          SHA256="${DIGEST#sha256:}"
+          if [[ ! "${SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Release asset digest missing; downloading DMG to compute SHA256..."
+            curl -fsSL -o /tmp/GradientZed-aarch64.dmg "${DMG_URL}"
+            SHA256="$(sha256sum /tmp/GradientZed-aarch64.dmg | awk '{print $1}')"
+            rm -f /tmp/GradientZed-aarch64.dmg
+          fi
+
+          echo "Latest release: tag=${TAG}, version=${VERSION}, sha256=${SHA256}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Update Cask if newer
+        id: update
+        env:
+          NEW_VERSION: ${{ steps.release.outputs.version }}
+          NEW_SHA256: ${{ steps.release.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, re
+
+          path = "Casks/gradient-zed.rb"
+          new_version = os.environ["NEW_VERSION"]
+          new_sha256 = os.environ["NEW_SHA256"]
+
+          with open(path, "r", encoding="utf-8") as f:
+              original = f.read()
+
+          updated, n_ver = re.subn(
+              r'^(\s*version\s+)"[^"]+"',
+              rf'\1"{new_version}"',
+              original,
+              count=1,
+              flags=re.MULTILINE,
+          )
+          updated, n_sha = re.subn(
+              r'^(\s*sha256\s+)"[^"]+"',
+              rf'\1"{new_sha256}"',
+              updated,
+              count=1,
+              flags=re.MULTILINE,
+          )
+
+          assert n_ver == 1 and n_sha == 1, f"Failed to patch cask (n_ver={n_ver}, n_sha={n_sha})"
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(updated)
+          PY
+
+          ruby -c Casks/gradient-zed.rb
+
+          if git diff --quiet -- Casks/gradient-zed.rb; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Casks/gradient-zed.rb is already up to date (${NEW_VERSION})."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Updated Casks/gradient-zed.rb to ${NEW_VERSION}."
+            git diff -- Casks/gradient-zed.rb
+          fi
+
+      - name: Commit & Push updated Cask
+        if: steps.update.outputs.changed == 'true'
+        env:
+          NEW_VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/gradient-zed.rb
+          git commit -m "chore(cask): update gradient-zed to v${NEW_VERSION}"
+          git push origin HEAD:main
